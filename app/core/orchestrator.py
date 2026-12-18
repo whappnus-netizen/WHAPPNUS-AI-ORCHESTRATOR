@@ -56,6 +56,7 @@ class Orchestrator:
                         global_requests_limit=self.settings.provider_global_requests_per_minute,
                         global_tokens_limit=self.settings.provider_global_tokens_per_minute,
                         organization_requests_limit=self.settings.provider_org_requests_per_minute,
+                        organization_tokens_limit=self.settings.provider_org_tokens_per_minute,
                         window_seconds=self.settings.provider_quota_window_seconds,
                     )
                 except Exception as exc:
