@@ -37,6 +37,7 @@ async def test_provider_capacity_is_shared_but_tenant_share_isolated():
         "global_requests_limit": 2,
         "global_tokens_limit": 100,
         "organization_requests_limit": 1,
+        "organization_tokens_limit": 80,
         "window_seconds": 60,
     }
     assert await limiter.reserve_provider_capacity("gemini", "org-a", 40, **limits) is None
@@ -55,7 +56,24 @@ async def test_provider_token_budget_is_shared_across_tenants():
         "global_requests_limit": 10,
         "global_tokens_limit": 50,
         "organization_requests_limit": 10,
+        "organization_tokens_limit": 50,
         "window_seconds": 60,
     }
     assert await limiter.reserve_provider_capacity("gemini", "org-a", 30, **limits) is None
     assert await limiter.reserve_provider_capacity("gemini", "org-b", 25, **limits) is not None
+
+
+@pytest.mark.asyncio
+async def test_provider_token_budget_is_limited_per_organization():
+    limiter = OrganizationRateLimiter("", 60, 60, "development")
+    limits = {
+        "global_requests_limit": 10,
+        "global_tokens_limit": 100,
+        "organization_requests_limit": 10,
+        "organization_tokens_limit": 40,
+        "window_seconds": 60,
+    }
+    assert await limiter.reserve_provider_capacity("gemini", "org-a", 30, **limits) is None
+    assert await limiter.reserve_provider_capacity("gemini", "org-a", 15, **limits) is not None
+    # Another organization has its own independent token allowance.
+    assert await limiter.reserve_provider_capacity("gemini", "org-b", 30, **limits) is None
