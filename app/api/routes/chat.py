@@ -70,7 +70,7 @@ async def completions(
     started = time.perf_counter()
     request_id = body.request_id or str(uuid.uuid4())
     try:
-        result = await Orchestrator(providers, settings).run(body)
+        result = await Orchestrator(providers, settings, rate_limiter).run(body)
     except ProviderError as exc:
         diagnostic = {
             "event": "provider_request_failed",

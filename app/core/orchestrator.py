@@ -7,14 +7,15 @@ from app.core.cost_manager import estimate_cost
 from app.core.errors import NoProviderAvailable, ProviderError
 from app.core.model_limits import model_limits
 from app.core.router import select_candidates
-from app.core.token_manager import estimate_tokens
+from app.core.token_manager import estimate_messages_tokens, estimate_tokens
 from app.observability.request_metrics import ERRORS, FALLBACKS, LATENCY, REQUESTS
 from app.utils.retries import backoff
 
 
 class Orchestrator:
-    def __init__(self, registry, settings):
+    def __init__(self, registry, settings, rate_limiter=None):
         self.registry, self.settings = registry, settings
+        self.rate_limiter = rate_limiter
 
     async def run(self, body):
         candidates = select_candidates(body, self.registry, self.settings)
@@ -40,6 +41,48 @@ class Orchestrator:
                 raise ProviderError("CONTEXT_TOO_LARGE", str(exc), fallback_allowed=False) from exc
 
             output_limit = min(body.max_tokens, limits["max_output_tokens"], self.settings.max_output_tokens)
+
+            # Apply a shared provider-project budget plus a per-tenant share before
+            # entering the provider SDK. Redis makes this decision atomic across replicas.
+            if self.rate_limiter is not None:
+                estimated_input = estimate_tokens(body.system_instructions or "") + estimate_messages_tokens(
+                    [message.model_dump() for message in body.messages]
+                )
+                try:
+                    retry_after = await self.rate_limiter.reserve_provider_capacity(
+                        provider.name,
+                        body.organization_id,
+                        estimated_input + output_limit,
+                        global_requests_limit=self.settings.provider_global_requests_per_minute,
+                        global_tokens_limit=self.settings.provider_global_tokens_per_minute,
+                        organization_requests_limit=self.settings.provider_org_requests_per_minute,
+                        window_seconds=self.settings.provider_quota_window_seconds,
+                    )
+                except Exception as exc:
+                    last_error = ProviderError(
+                        "PROVIDER_QUOTA_STORE_UNAVAILABLE",
+                        "Shared provider quota coordination is unavailable; request deferred safely.",
+                        retryable=True,
+                        fallback_allowed=False,
+                        provider=provider.name,
+                    )
+                    ERRORS.labels(provider.name, last_error.code).inc()
+                    REQUESTS.labels(provider.name, "error").inc()
+                    raise last_error from exc
+                if retry_after is not None:
+                    last_error = ProviderError(
+                        "PROVIDER_RATE_LIMIT",
+                        "Shared provider capacity is temporarily reserved for other tenants.",
+                        retryable=True,
+                        status_code=429,
+                        retry_after_seconds=retry_after,
+                        fallback_allowed=True,
+                        provider=provider.name,
+                    )
+                    ERRORS.labels(provider.name, last_error.code).inc()
+                    REQUESTS.labels(provider.name, "error").inc()
+                    continue
+
             for attempt in range(self.settings.max_retries + 1):
                 if provider.name not in attempted:
                     attempted.append(provider.name)
