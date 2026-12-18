@@ -20,12 +20,14 @@ class OrganizationRateLimiter:
     local global_requests = tonumber(redis.call('GET', KEYS[1]) or '0')
     local global_tokens = tonumber(redis.call('GET', KEYS[2]) or '0')
     local tenant_requests = tonumber(redis.call('GET', KEYS[3]) or '0')
+    local tenant_tokens = tonumber(redis.call('GET', KEYS[4]) or '0')
     local global_request_limit = tonumber(ARGV[1])
     local global_token_limit = tonumber(ARGV[2])
     local tenant_request_limit = tonumber(ARGV[3])
-    local token_cost = tonumber(ARGV[4])
-    local window = tonumber(ARGV[5])
-    local now = tonumber(ARGV[6])
+    local tenant_token_limit = tonumber(ARGV[4])
+    local token_cost = tonumber(ARGV[5])
+    local window = tonumber(ARGV[6])
+    local now = tonumber(ARGV[7])
     local retry_after = window - (now % window)
     if global_requests + 1 > global_request_limit then
       return {0, retry_after, 'PROVIDER_GLOBAL_REQUEST_LIMIT'}
@@ -34,7 +36,10 @@ class OrganizationRateLimiter:
       return {0, retry_after, 'PROVIDER_GLOBAL_TOKEN_LIMIT'}
     end
     if tenant_requests + 1 > tenant_request_limit then
-      return {0, retry_after, 'ORGANIZATION_PROVIDER_LIMIT'}
+      return {0, retry_after, 'ORGANIZATION_PROVIDER_REQUEST_LIMIT'}
+    end
+    if tenant_tokens + token_cost > tenant_token_limit then
+      return {0, retry_after, 'ORGANIZATION_PROVIDER_TOKEN_LIMIT'}
     end
     local request_count = redis.call('INCR', KEYS[1])
     if request_count == 1 then redis.call('EXPIRE', KEYS[1], window * 2) end
@@ -42,6 +47,8 @@ class OrganizationRateLimiter:
     if token_count == token_cost then redis.call('EXPIRE', KEYS[2], window * 2) end
     local tenant_count = redis.call('INCR', KEYS[3])
     if tenant_count == 1 then redis.call('EXPIRE', KEYS[3], window * 2) end
+    local tenant_token_count = redis.call('INCRBY', KEYS[4], token_cost)
+    if tenant_token_count == token_cost then redis.call('EXPIRE', KEYS[4], window * 2) end
     return {1, 0, 'OK'}
     """
 
@@ -158,9 +165,10 @@ class OrganizationRateLimiter:
         global_requests_limit: int,
         global_tokens_limit: int,
         organization_requests_limit: int,
+        organization_tokens_limit: int,
         window_seconds: int,
     ) -> int | None:
-        """Reserve shared provider RPM/TPM and a per-tenant RPM share atomically.
+        """Reserve shared provider RPM/TPM and per-tenant RPM/TPM shares atomically.
 
         Returns None when capacity is reserved, otherwise the seconds until the
         current quota window resets. Production fails closed if Redis is unavailable.
@@ -178,15 +186,17 @@ class OrganizationRateLimiter:
                 f"whappnus:orchestrator:provider:{provider_key}:rpm:{window_id}",
                 f"whappnus:orchestrator:provider:{provider_key}:tpm:{window_id}",
                 f"whappnus:orchestrator:provider:{provider_key}:org:{organization_key}:rpm:{window_id}",
+                f"whappnus:orchestrator:provider:{provider_key}:org:{organization_key}:tpm:{window_id}",
             ]
             try:
                 allowed, wait, _reason = await (await self._client()).eval(
                     self._PROVIDER_SCRIPT,
-                    3,
+                    4,
                     *keys,
                     global_requests_limit,
                     global_tokens_limit,
                     organization_requests_limit,
+                    organization_tokens_limit,
                     token_cost,
                     window_seconds,
                     now,
@@ -208,17 +218,20 @@ class OrganizationRateLimiter:
             key = (provider_key, window_id)
             global_state = self._provider_local.get(key, [0, 0])
             tenant_key = (provider_key, window_id, organization_key)
-            tenant_count = self._provider_local.get(tenant_key, [0, 0])[0]
+            tenant_state = self._provider_local.get(tenant_key, [0, 0])
+            tenant_count, tenant_tokens = tenant_state
             if global_state[0] + 1 > global_requests_limit:
                 return retry_after
             if global_state[1] + token_cost > global_tokens_limit:
                 return retry_after
             if tenant_count + 1 > organization_requests_limit:
                 return retry_after
+            if tenant_tokens + token_cost > organization_tokens_limit:
+                return retry_after
             global_state[0] += 1
             global_state[1] += token_cost
             self._provider_local[key] = global_state
-            self._provider_local[tenant_key] = [tenant_count + 1, 0]
+            self._provider_local[tenant_key] = [tenant_count + 1, tenant_tokens + token_cost]
             expired = [entry for entry in self._provider_local if entry[1] < window_id - 1]
             for entry in expired:
                 self._provider_local.pop(entry, None)
