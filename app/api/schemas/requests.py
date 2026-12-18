@@ -53,7 +53,9 @@ class ChatRequest(BaseModel):
     conversation_id: str | None = Field(default=None, max_length=128)
     task_type: str = Field(default="general", max_length=64)
     messages: list[Message] = Field(min_length=1, max_length=100)
-    system_instructions: str | None = Field(default=None, max_length=30000)
+    # Tenant prompts include business training, knowledge, examples and durable conversation state.
+    # 30k rejected valid WHAPPNUS agents with HTTP 422 before model routing.
+    system_instructions: str | None = Field(default=None, max_length=60000)
     preferred_provider: str | None = None
     preferred_model: str | None = None
     capabilities_required: list[str] = Field(default_factory=list)
