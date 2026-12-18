@@ -168,7 +168,7 @@ class OrganizationRateLimiter:
         organization_tokens_limit: int,
         window_seconds: int,
     ) -> int | None:
-        """Reserve shared provider RPM/TPM and a per-tenant RPM share atomically.
+        """Reserve shared provider RPM/TPM and per-tenant RPM/TPM shares atomically.
 
         Returns None when capacity is reserved, otherwise the seconds until the
         current quota window resets. Production fails closed if Redis is unavailable.
