@@ -16,6 +16,35 @@ class OrganizationRateLimiter:
     return {current, ttl}
     """
 
+    _PROVIDER_SCRIPT = """
+    local global_requests = tonumber(redis.call('GET', KEYS[1]) or '0')
+    local global_tokens = tonumber(redis.call('GET', KEYS[2]) or '0')
+    local tenant_requests = tonumber(redis.call('GET', KEYS[3]) or '0')
+    local global_request_limit = tonumber(ARGV[1])
+    local global_token_limit = tonumber(ARGV[2])
+    local tenant_request_limit = tonumber(ARGV[3])
+    local token_cost = tonumber(ARGV[4])
+    local window = tonumber(ARGV[5])
+    local now = tonumber(ARGV[6])
+    local retry_after = window - (now % window)
+    if global_requests + 1 > global_request_limit then
+      return {0, retry_after, 'PROVIDER_GLOBAL_REQUEST_LIMIT'}
+    end
+    if global_tokens + token_cost > global_token_limit then
+      return {0, retry_after, 'PROVIDER_GLOBAL_TOKEN_LIMIT'}
+    end
+    if tenant_requests + 1 > tenant_request_limit then
+      return {0, retry_after, 'ORGANIZATION_PROVIDER_LIMIT'}
+    end
+    local request_count = redis.call('INCR', KEYS[1])
+    if request_count == 1 then redis.call('EXPIRE', KEYS[1], window * 2) end
+    local token_count = redis.call('INCRBY', KEYS[2], token_cost)
+    if token_count == token_cost then redis.call('EXPIRE', KEYS[2], window * 2) end
+    local tenant_count = redis.call('INCR', KEYS[3])
+    if tenant_count == 1 then redis.call('EXPIRE', KEYS[3], window * 2) end
+    return {1, 0, 'OK'}
+    """
+
     def __init__(self, redis_url: str, limit: int, window_seconds: int, environment: str):
         self.redis_url = redis_url
         self.limit = limit
@@ -23,6 +52,7 @@ class OrganizationRateLimiter:
         self.environment = environment
         self._redis = None
         self._local = defaultdict(deque)
+        self._provider_local = {}
         self._nonces = {}
         self._lock = asyncio.Lock()
 
@@ -118,3 +148,78 @@ class OrganizationRateLimiter:
                     "retry_after": retry_after,
                 },
             )
+
+    async def reserve_provider_capacity(
+        self,
+        provider: str,
+        organization_id: str,
+        estimated_tokens: int,
+        *,
+        global_requests_limit: int,
+        global_tokens_limit: int,
+        organization_requests_limit: int,
+        window_seconds: int,
+    ) -> int | None:
+        """Reserve shared provider RPM/TPM and a per-tenant RPM share atomically.
+
+        Returns None when capacity is reserved, otherwise the seconds until the
+        current quota window resets. Production fails closed if Redis is unavailable.
+        """
+        provider_key = hashlib.sha256(provider.lower().encode()).hexdigest()[:16]
+        organization_key = hashlib.sha256(organization_id.encode()).hexdigest()
+        token_cost = max(1, int(estimated_tokens))
+        now = int(time.time())
+        window_id = now // window_seconds
+        window_end = (window_id + 1) * window_seconds
+        retry_after = max(1, window_end - now)
+
+        if self.redis_url:
+            keys = [
+                f"whappnus:orchestrator:provider:{provider_key}:rpm:{window_id}",
+                f"whappnus:orchestrator:provider:{provider_key}:tpm:{window_id}",
+                f"whappnus:orchestrator:provider:{provider_key}:org:{organization_key}:rpm:{window_id}",
+            ]
+            try:
+                allowed, wait, _reason = await (await self._client()).eval(
+                    self._PROVIDER_SCRIPT,
+                    3,
+                    *keys,
+                    global_requests_limit,
+                    global_tokens_limit,
+                    organization_requests_limit,
+                    token_cost,
+                    window_seconds,
+                    now,
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail={"code": "PROVIDER_QUOTA_STORE_UNAVAILABLE"},
+                ) from exc
+            return None if int(allowed) == 1 else max(1, int(wait))
+
+        if self.environment.lower() in {"production", "prod"}:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "DISTRIBUTED_PROVIDER_QUOTA_NOT_CONFIGURED"},
+            )
+
+        async with self._lock:
+            key = (provider_key, window_id)
+            global_state = self._provider_local.get(key, [0, 0])
+            tenant_key = (provider_key, window_id, organization_key)
+            tenant_count = self._provider_local.get(tenant_key, [0, 0])[0]
+            if global_state[0] + 1 > global_requests_limit:
+                return retry_after
+            if global_state[1] + token_cost > global_tokens_limit:
+                return retry_after
+            if tenant_count + 1 > organization_requests_limit:
+                return retry_after
+            global_state[0] += 1
+            global_state[1] += token_cost
+            self._provider_local[key] = global_state
+            self._provider_local[tenant_key] = [tenant_count + 1, 0]
+            expired = [entry for entry in self._provider_local if entry[1] < window_id - 1]
+            for entry in expired:
+                self._provider_local.pop(entry, None)
+        return None
