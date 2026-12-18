@@ -28,3 +28,34 @@ async def test_production_requires_shared_redis():
 async def test_development_can_use_local_limiter_without_redis():
     limiter = OrganizationRateLimiter("", 5, 60, "development")
     assert await limiter.health_check() is True
+
+
+@pytest.mark.asyncio
+async def test_provider_capacity_is_shared_but_tenant_share_isolated():
+    limiter = OrganizationRateLimiter("", 60, 60, "development")
+    limits = {
+        "global_requests_limit": 2,
+        "global_tokens_limit": 100,
+        "organization_requests_limit": 1,
+        "window_seconds": 60,
+    }
+    assert await limiter.reserve_provider_capacity("gemini", "org-a", 40, **limits) is None
+    # The same tenant cannot monopolize the provider window.
+    assert await limiter.reserve_provider_capacity("gemini", "org-a", 10, **limits) is not None
+    # A second tenant still receives its own fair-share slot.
+    assert await limiter.reserve_provider_capacity("gemini", "org-b", 40, **limits) is None
+    # The shared provider request ceiling now protects all tenants.
+    assert await limiter.reserve_provider_capacity("gemini", "org-c", 10, **limits) is not None
+
+
+@pytest.mark.asyncio
+async def test_provider_token_budget_is_shared_across_tenants():
+    limiter = OrganizationRateLimiter("", 60, 60, "development")
+    limits = {
+        "global_requests_limit": 10,
+        "global_tokens_limit": 50,
+        "organization_requests_limit": 10,
+        "window_seconds": 60,
+    }
+    assert await limiter.reserve_provider_capacity("gemini", "org-a", 30, **limits) is None
+    assert await limiter.reserve_provider_capacity("gemini", "org-b", 25, **limits) is not None
