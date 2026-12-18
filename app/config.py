@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     provider_global_requests_per_minute: int = Field(default=30, ge=1, le=100000)
     provider_global_tokens_per_minute: int = Field(default=60000, ge=1000, le=10000000)
     provider_org_requests_per_minute: int = Field(default=5, ge=1, le=10000)
-    provider_org_tokens_per_minute: int = Field(default=12000, ge=1000, le=10000000)
+    provider_org_tokens_per_minute: int = Field(default=20000, ge=1000, le=10000000)
     provider_quota_window_seconds: int = Field(default=60, ge=1, le=3600)
     max_input_tokens: int = Field(default=100000, ge=1000)
     max_output_tokens: int = Field(default=4096, ge=1)
