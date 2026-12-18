@@ -41,6 +41,6 @@ The Orchestrator applies two layers of protection before each provider call:
 - Provider-wide request and estimated-token budgets shared by every organization using that provider credential.
 - Per-organization provider request and estimated-token budgets, so one tenant cannot spend the entire shared provider allowance.
 
-The production defaults are conservative bootstrap guardrails: 30 provider requests/minute, 60,000 estimated provider tokens/minute, 5 requests/minute per organization and 12,000 estimated tokens/minute per organization. They are configurable with `PROVIDER_GLOBAL_REQUESTS_PER_MINUTE`, `PROVIDER_GLOBAL_TOKENS_PER_MINUTE`, `PROVIDER_ORG_REQUESTS_PER_MINUTE`, `PROVIDER_ORG_TOKENS_PER_MINUTE` and `PROVIDER_QUOTA_WINDOW_SECONDS`.
+The production defaults are conservative bootstrap guardrails: 30 provider requests/minute, 60,000 estimated provider tokens/minute, 5 requests/minute per organization and 20,000 estimated tokens/minute per organization. They are configurable with `PROVIDER_GLOBAL_REQUESTS_PER_MINUTE`, `PROVIDER_GLOBAL_TOKENS_PER_MINUTE`, `PROVIDER_ORG_REQUESTS_PER_MINUTE`, `PROVIDER_ORG_TOKENS_PER_MINUTE` and `PROVIDER_QUOTA_WINDOW_SECONDS`.
 
 These defaults are not a statement of the upstream provider's actual quota. Calibrate them against the provider project's active tier and model limits before raising them. Redis is required in production; if shared quota coordination is unavailable, generation fails closed and the WHAPPNUS backend can defer the request to its durable retry queue instead of sending uncoordinated traffic.
