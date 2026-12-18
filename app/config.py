@@ -29,7 +29,8 @@ class Settings(BaseSettings):
     request_timeout_seconds: float = Field(default=45, gt=0, le=300)
     total_request_timeout_seconds: float = Field(default=22, gt=0, le=120)
     max_retries: int = Field(default=2, ge=0, le=5)
-    max_rate_limit_retries: int = Field(default=1, ge=0, le=2)
+    # Return 429s to the backend retry queue; immediate retries amplify shared project quota bursts.
+    max_rate_limit_retries: int = Field(default=0, ge=0, le=2)
     rate_limit_per_minute: int = Field(default=60, ge=1, le=100000)
     rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
     max_input_tokens: int = Field(default=100000, ge=1000)
